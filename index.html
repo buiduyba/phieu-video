@@ -8,7 +8,7 @@
 <meta name="robots" content="noindex">
 <title>Phiếu brief</title>
 <!-- Form điền một lần của bot dựng video. Trang tĩnh, không gọi mạng: dữ liệu phiếu nằm sau dấu # của địa chỉ,
-     bấm Gửi thì Telegram chuyển các ô đã đổi về bot. -->
+     bấm Gửi thì Telegram chuyển các ô đã đổi về bot. Chưa đổi ô nào thì cùng nút đó chỉ đóng form. -->
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
   :root {
@@ -159,12 +159,16 @@ function refresh() {
   fields.forEach(r => r.paint());
   const miss = missing();
   fields.forEach(r => r.wrap.classList.toggle("miss", miss.includes(r)));
-  say(miss.length ? "Còn thiếu " + miss.length + " mục bắt buộc (vẫn gửi được, điền nốt sau)" : "✅ Đủ mục bắt buộc");
+  const dirty = Object.keys(changes()).length > 0;
+  document.getElementById("send").textContent = dirty ? "Gửi phiếu" : "Đóng, giữ nguyên phiếu";
+  say(miss.length ? "Còn thiếu " + miss.length + " mục bắt buộc" + (dirty ? " (vẫn gửi được, điền nốt sau)" : "") : "✅ Đủ mục bắt buộc");
+  // chỉ hỏi lại khi đóng nếu đang có chỗ sửa chưa gửi
+  const guard = tg && (dirty ? tg.enableClosingConfirmation : tg.disableClosingConfirmation);
+  if (guard) guard.call(tg);
 }
 
 function changed() {
   document.getElementById("send").disabled = false;
-  if (tg && tg.enableClosingConfirmation) tg.enableClosingConfirmation();
   refresh();
 }
 
@@ -174,9 +178,15 @@ function changes() {
   return out;
 }
 
+function closeForm() {
+  if (!tg || !tg.close || tg.platform === "unknown") { say("Chưa đổi mục nào. Đóng cửa sổ này, phiếu trong bot giữ nguyên.", true); return; }
+  if (tg.disableClosingConfirmation) tg.disableClosingConfirmation();
+  tg.close();
+}
+
 function send() {
   const diff = changes();
-  if (!Object.keys(diff).length) { say("Chưa đổi mục nào.", true); return; }
+  if (!Object.keys(diff).length) { closeForm(); return; }
   const data = JSON.stringify({ s: sid, v: diff });
   if (new TextEncoder().encode(data).length > MAX_DATA) { say("Nội dung dài quá mức Telegram cho gửi một lần. Rút gọn ô dài, hoặc điền ô đó trong chat.", true); return; }
   if (!tg || !tg.sendData) { say("Mở form bằng nút trong bot Telegram mới gửi được.", true); return; }
