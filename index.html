@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://telegram.org; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Phiếu brief</title>
+<!-- Form điền một lần của bot dựng video. Trang tĩnh, không gọi mạng: dữ liệu phiếu nằm sau dấu # của địa chỉ,
+     bấm Gửi thì Telegram chuyển các ô đã đổi về bot. -->
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #ffffff);
+    --text: var(--tg-theme-text-color, #17212b);
+    --hint: var(--tg-theme-hint-color, #6c7883);
+    --soft: var(--tg-theme-secondary-bg-color, #f0f2f5);
+    --accent: var(--tg-theme-button-color, #2481cc);
+    --on-accent: var(--tg-theme-button-text-color, #ffffff);
+    --warn: var(--tg-theme-destructive-text-color, #c0392b);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 560px; margin: 0 auto; padding: 14px 14px 120px; }
+  h1 { font-size: 18px; margin: 0 0 2px; }
+  .sub { color: var(--hint); font-size: 14px; margin: 0 0 14px; overflow-wrap: anywhere; }
+  .field { margin: 0 0 16px; }
+  .label { display: block; font-weight: 600; margin-bottom: 2px; }
+  .star { color: var(--warn); }
+  .hint { color: var(--hint); font-size: 13px; margin-bottom: 6px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+  .chip { border: 1px solid transparent; background: var(--soft); color: var(--text); border-radius: 16px; padding: 7px 13px; font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+  .chip[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+  textarea { width: 100%; border: 1px solid transparent; border-radius: 10px; background: var(--soft); color: var(--text); font: inherit; padding: 10px 12px; resize: none; overflow: hidden; }
+  textarea:focus, .chip:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .field.miss .label::after { content: " · còn thiếu"; color: var(--warn); font-weight: 400; font-size: 13px; }
+  details { margin-top: 6px; }
+  summary { cursor: pointer; color: var(--accent); font-weight: 600; padding: 8px 0 12px; }
+  footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); border-top: 1px solid var(--soft); padding: 8px 14px calc(10px + env(safe-area-inset-bottom)); }
+  footer > div { max-width: 532px; margin: 0 auto; }
+  #msg { margin: 0 0 6px; font-size: 13px; color: var(--hint); text-align: center; }
+  #msg.warn { color: var(--warn); }
+  #send { width: 100%; border: 0; border-radius: 10px; background: var(--accent); color: var(--on-accent); font: inherit; font-weight: 600; padding: 13px; cursor: pointer; }
+  #send:disabled { opacity: .5; cursor: default; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main id="app"><p class="sub">Đang mở phiếu...</p></main>
+<footer id="bar" hidden><div><p id="msg" role="status"></p><button id="send" type="button">Gửi phiếu</button></div></footer>
+<script>
+"use strict";
+const tg = window.Telegram && window.Telegram.WebApp;
+const MAX_DATA = 4096;   // giới hạn của Telegram cho dữ liệu form gửi về bot (byte)
+const END = "(?![\\p{L}\\p{N}])";
+const PRICE_NO = new RegExp("^\\s*(?:không|khong|ko|chưa|bỏ giá)" + END, "iu");
+const PRICE_YES = new RegExp("^\\s*(?:có|co)" + END + "[\\s,:.\\-]*(?:(?:giá|gia)" + END + "[\\s,:.\\-]*)?(.*)$", "isu");
+const fields = [];
+let sid = "";
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;     // chỉ chèn chữ, không bao giờ chèn HTML
+  return e;
+}
+
+function chip(label, onTap) {
+  const b = el("button", "chip", label);
+  b.type = "button";
+  b.setAttribute("aria-pressed", "false");
+  b.addEventListener("click", () => { onTap(); changed(); });
+  return b;
+}
+
+function press(b, on) { b.setAttribute("aria-pressed", on ? "true" : "false"); }
+
+function grow(t) { t.style.height = "auto"; if (t.scrollHeight) t.style.height = (t.scrollHeight + 2) + "px"; }
+
+function box(value, placeholder, label) {
+  const t = el("textarea");
+  t.rows = 1;
+  t.value = value;
+  t.placeholder = placeholder;
+  t.setAttribute("aria-label", label);
+  t.addEventListener("input", () => { grow(t); changed(); });
+  return t;
+}
+
+/* Mỗi ô trả về get(): chữ sẽ gửi về bot ("" = để trống). */
+function textField(f, wrap) {
+  const t = box(f.v || "", "Gõ ở đây", f.l);
+  const quick = (f.q || []).map(([label, value]) => [chip(label, () => { t.value = t.value === value ? "" : value; grow(t); }), value]);
+  if (quick.length) { const row = el("div", "chips"); quick.forEach(([b]) => row.append(b)); wrap.append(row); }
+  wrap.append(t);
+  return { get: () => t.value.trim(), paint: () => quick.forEach(([b, v]) => press(b, t.value === v)), boxes: [t] };
+}
+
+function yesNoField(f, wrap) {
+  let value = f.v || "";
+  const quick = (f.q || []).map(([label, v]) => [chip(label, () => { value = value === v ? "" : v; }), v]);
+  const row = el("div", "chips");
+  quick.forEach(([b]) => row.append(b));
+  wrap.append(row);
+  return { get: () => value, paint: () => quick.forEach(([b, v]) => press(b, value === v)), boxes: [] };
+}
+
+function priceField(f, wrap) {
+  const start = f.v || "";
+  const yes = PRICE_YES.exec(start);
+  let mode = !start ? "" : PRICE_NO.test(start) ? "no" : "yes";
+  const t = box(mode === "yes" ? (yes ? yes[1].trim() : start) : "", "Số tiền, ví dụ 89.000đ", "Số tiền");
+  const bYes = chip("Có giá", () => { mode = mode === "yes" ? "" : "yes"; });
+  const bNo = chip("Không", () => { mode = mode === "no" ? "" : "no"; });
+  const past = (f.q || []).filter(([, v]) => v !== "Không").map(([label, v]) => chip(label, () => {
+    const m = PRICE_YES.exec(v);
+    if (PRICE_NO.test(v)) { mode = "no"; t.value = ""; } else { mode = "yes"; t.value = m ? m[1].trim() : v; grow(t); }
+  }));
+  const row = el("div", "chips");
+  row.append(bYes, bNo, ...past);
+  wrap.append(row, t);
+  const get = () => {
+    if (mode === "no") return "Không";
+    const a = t.value.trim();
+    if (mode !== "yes") return "";
+    if (!a) return "Có";                                   // bot sẽ nhắc ghi số tiền
+    return PRICE_YES.test(a) || PRICE_NO.test(a) ? a : "Có, giá " + a;
+  };
+  return { get, paint: () => { press(bYes, mode === "yes"); press(bNo, mode === "no"); t.hidden = mode !== "yes"; if (!t.hidden) grow(t); }, boxes: [t] };
+}
+
+function build(f) {
+  const wrap = el("div", "field");
+  const label = el("span", "label", f.l);
+  if (f.r) label.append(el("span", "star", " *"));
+  wrap.append(label);
+  if (f.h && !f.t) wrap.append(el("div", "hint", f.h));   // ô giá và ô đồng ý đã có nút chọn, không cần gợi ý cách gõ
+  const make = f.t === "price" ? priceField : f.t === "yesno" ? yesNoField : textField;
+  const ctl = make(f, wrap);
+  const rec = { key: f.k, req: !!f.r, wrap, ...ctl };
+  rec.paint();
+  rec.start = rec.get();
+  fields.push(rec);
+  return wrap;
+}
+
+function say(text, warn) {
+  const m = document.getElementById("msg");
+  m.textContent = text;
+  m.className = warn ? "warn" : "";
+}
+
+function missing() {
+  return fields.filter(r => { const v = r.get(); return r.req && (!v || v === "Có" && r.wrap.dataset.price === "1"); });
+}
+
+function refresh() {
+  fields.forEach(r => r.paint());
+  const miss = missing();
+  fields.forEach(r => r.wrap.classList.toggle("miss", miss.includes(r)));
+  say(miss.length ? "Còn thiếu " + miss.length + " mục bắt buộc (vẫn gửi được, điền nốt sau)" : "✅ Đủ mục bắt buộc");
+}
+
+function changed() {
+  document.getElementById("send").disabled = false;
+  if (tg && tg.enableClosingConfirmation) tg.enableClosingConfirmation();
+  refresh();
+}
+
+function changes() {
+  const out = {};
+  fields.forEach(r => { const v = r.get(); if (v !== r.start) out[r.key] = v; });
+  return out;
+}
+
+function send() {
+  const diff = changes();
+  if (!Object.keys(diff).length) { say("Chưa đổi mục nào.", true); return; }
+  const data = JSON.stringify({ s: sid, v: diff });
+  if (new TextEncoder().encode(data).length > MAX_DATA) { say("Nội dung dài quá mức Telegram cho gửi một lần. Rút gọn ô dài, hoặc điền ô đó trong chat.", true); return; }
+  if (!tg || !tg.sendData) { say("Mở form bằng nút trong bot Telegram mới gửi được.", true); return; }
+  document.getElementById("send").disabled = true;
+  if (tg.disableClosingConfirmation) tg.disableClosingConfirmation();
+  tg.sendData(data);
+  if (tg.platform === "unknown") say("Mở form bằng nút trong bot Telegram mới gửi được.", true);
+}
+
+function render(d) {
+  sid = String(d.s);
+  const app = document.getElementById("app");
+  app.textContent = "";
+  app.append(el("h1", "", "📝 " + d.t), el("p", "sub", "📁 " + d.n));
+  d.f.filter(f => f.r).forEach(f => { const w = build(f); if (f.t === "price") w.dataset.price = "1"; app.append(w); });
+  const opt = d.f.filter(f => !f.r);
+  if (opt.length) {
+    const more = el("details");
+    more.append(el("summary", "", "Mục tùy chọn (" + opt.filter(f => f.v).length + "/" + opt.length + " đã điền)"));
+    opt.forEach(f => { const w = build(f); if (f.t === "price") w.dataset.price = "1"; more.append(w); });
+    more.addEventListener("toggle", () => fields.forEach(r => r.boxes.forEach(grow)));
+    app.append(more);
+  }
+  document.getElementById("bar").hidden = false;
+  document.getElementById("send").addEventListener("click", send);
+  fields.forEach(r => r.boxes.forEach(grow));
+  refresh();
+}
+
+function fail(text) {
+  const app = document.getElementById("app");
+  app.textContent = "";
+  app.append(el("p", "sub", text));
+}
+
+async function load() {
+  if (tg) { tg.ready(); tg.expand(); }
+  const m = /[#&]d=([A-Za-z0-9_-]+)/.exec(location.hash);
+  if (!m) return fail("Mở trang này bằng nút \"📝 Mở form\" trong bot Telegram.");
+  if (!window.DecompressionStream) return fail("Máy này chạy bản quá cũ, không mở được form. Điền bằng các nút trên phiếu trong bot.");
+  try {
+    const b64 = m[1].replace(/-/g, "+").replace(/_/g, "/");
+    const bytes = Uint8Array.from(atob(b64 + "=".repeat((4 - b64.length % 4) % 4)), c => c.charCodeAt(0));
+    const plain = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"));
+    render(JSON.parse(await new Response(plain).text()));
+  } catch (e) {
+    fail("Không đọc được phiếu. Quay lại bot, bấm \"📝 Điền một lần\" để mở form mới.");
+  }
+}
+
+load();
+</script>
+</body>
+</html>
