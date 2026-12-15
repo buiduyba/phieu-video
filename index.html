@@ -41,6 +41,7 @@
   footer > div { max-width: 532px; margin: 0 auto; }
   #msg { margin: 0 0 6px; font-size: 13px; color: var(--hint); text-align: center; }
   #msg.warn { color: var(--warn); }
+  .jump { border: 0; background: none; color: var(--accent); font: inherit; padding: 6px 8px; margin: -2px 0 -4px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
   #send { width: 100%; border: 0; border-radius: 10px; background: var(--accent); color: var(--on-accent); font: inherit; font-weight: 600; padding: 13px; cursor: pointer; }
   #send:disabled { opacity: .5; cursor: default; }
   [hidden] { display: none !important; }
@@ -88,10 +89,21 @@ function box(value, placeholder, label) {
   return t;
 }
 
+/* Nút chọn nhanh không làm mất chữ tự gõ: bấm nút thì cất chữ đang có, bấm lại nút đó thì trả chữ về. */
+function keeper(t, choices) {
+  let typed = choices.includes(t.value) ? "" : t.value;
+  return value => {
+    if (t.value === value) t.value = typed;
+    else { if (!choices.includes(t.value)) typed = t.value; t.value = value; }
+    grow(t);
+  };
+}
+
 /* Mỗi ô trả về get(): chữ sẽ gửi về bot ("" = để trống). */
 function textField(f, wrap) {
   const t = box(f.v || "", "Gõ ở đây", f.l);
-  const quick = (f.q || []).map(([label, value]) => [chip(label, () => { t.value = t.value === value ? "" : value; grow(t); }), value]);
+  const swap = keeper(t, (f.q || []).map(([, value]) => value));
+  const quick = (f.q || []).map(([label, value]) => [chip(label, () => swap(value)), value]);
   if (quick.length) { const row = el("div", "chips"); quick.forEach(([b]) => row.append(b)); wrap.append(row); }
   wrap.append(t);
   return { get: () => t.value.trim(), paint: () => quick.forEach(([b, v]) => press(b, t.value === v)), boxes: [t] };
@@ -113,9 +125,14 @@ function priceField(f, wrap) {
   const t = box(mode === "yes" ? (yes ? yes[1].trim() : start) : "", "Số tiền, ví dụ 89.000đ", "Số tiền");
   const bYes = chip("Có giá", () => { mode = mode === "yes" ? "" : "yes"; });
   const bNo = chip("Không", () => { mode = mode === "no" ? "" : "no"; });
-  const past = (f.q || []).filter(([, v]) => v !== "Không").map(([label, v]) => chip(label, () => {
-    const m = PRICE_YES.exec(v);
-    if (PRICE_NO.test(v)) { mode = "no"; t.value = ""; } else { mode = "yes"; t.value = m ? m[1].trim() : v; grow(t); }
+  const amount = v => { const m = PRICE_YES.exec(v); return m ? m[1].trim() : v; };
+  const old = (f.q || []).filter(([, v]) => v !== "Không");
+  const swap = keeper(t, old.filter(([, v]) => !PRICE_NO.test(v)).map(([, v]) => amount(v)));
+  const past = old.map(([label, v]) => chip(label, () => {
+    if (PRICE_NO.test(v)) { mode = "no"; return; }
+    const on = mode === "yes";
+    mode = "yes";
+    if (on || t.value !== amount(v)) swap(amount(v));      // đang ẩn mà đã đúng số đó thì chỉ hiện lại
   }));
   const row = el("div", "chips");
   row.append(bYes, bNo, ...past);
@@ -145,10 +162,22 @@ function build(f) {
   return wrap;
 }
 
-function say(text, warn) {
+function say(text, warn, onTap) {
   const m = document.getElementById("msg");
-  m.textContent = text;
+  m.textContent = onTap ? "" : text;
   m.className = warn ? "warn" : "";
+  if (!onTap) return;
+  const b = el("button", "jump", text);
+  b.type = "button";
+  b.addEventListener("click", onTap);
+  m.append(b);
+}
+
+/* Cuộn tới ô bắt buộc còn thiếu. Ô chỉ có chữ thì đặt sẵn con trỏ; ô có nút chọn thì không bật bàn phím che mất nút. */
+function goTo(r) {
+  r.wrap.scrollIntoView({ block: "center" });             // nhảy thẳng: cuộn mượt không chạy trong khung thử, không tin được trên mọi máy
+  const t = r.boxes.find(x => !x.hidden);
+  if (t && !r.wrap.querySelector(".chip")) t.focus({ preventScroll: true });
 }
 
 function missing() {
@@ -161,7 +190,8 @@ function refresh() {
   fields.forEach(r => r.wrap.classList.toggle("miss", miss.includes(r)));
   const dirty = Object.keys(changes()).length > 0;
   document.getElementById("send").textContent = dirty ? "Gửi phiếu" : "Đóng, giữ nguyên phiếu";
-  say(miss.length ? "Còn thiếu " + miss.length + " mục bắt buộc" + (dirty ? " (vẫn gửi được, điền nốt sau)" : "") : "✅ Đủ mục bắt buộc");
+  say(miss.length ? "Còn thiếu " + miss.length + " mục bắt buộc" + (dirty ? " (vẫn gửi được, điền nốt sau)" : "") : "✅ Đủ mục bắt buộc",
+    false, miss.length ? () => goTo(miss[0]) : null);
   // chỉ hỏi lại khi đóng nếu đang có chỗ sửa chưa gửi
   const guard = tg && (dirty ? tg.enableClosingConfirmation : tg.disableClosingConfirmation);
   if (guard) guard.call(tg);
